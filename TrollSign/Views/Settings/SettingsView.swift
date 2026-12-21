@@ -66,7 +66,7 @@ struct SettingsView: View {
                 // Section 2 — Certificate
                 Section(
                     header: Text("CERTIFICATE"),
-                    footer: Text("Import a sideloading certificate bundle (.zip / URL) to auto-extract .p12, .mobileprovision, and password, or import files individually. Certificates stay offline on your device.")
+                    footer: Text("Sideload users who only have a .p12 file can use TrollSign's own embedded provisioning profile automatically, or extract one from any signed .ipa. Certificates stay offline on your device.")
                 ) {
                     Button {
                         presentBundleImportActionSheet()
@@ -98,11 +98,39 @@ struct SettingsView: View {
                         }
                     }
 
+                    if certificateManager.hasEmbeddedAppProfile {
+                        Button {
+                            do {
+                                let info = try certificateManager.importEmbeddedAppProfile()
+                                activeAlert = .info(
+                                    title: "Sideload Profile Loaded",
+                                    message: "Loaded embedded profile from TrollSign.\n\nTeam: \(info.teamName)\nExpires: \(info.formattedExpirationDate)"
+                                )
+                            } catch {
+                                activeAlert = .info(
+                                    title: "Profile Error",
+                                    message: error.localizedDescription
+                                )
+                            }
+                        } label: {
+                            HStack {
+                                Text("Use App's Sideload Profile")
+                                    .foregroundColor(.blue)
+                                Spacer()
+                                if certificateManager.provisionFileName == "App Embedded Profile" {
+                                    Text("Active")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.green)
+                                }
+                            }
+                        }
+                    }
+
                     Button {
                         activeImportPicker = .mobileProvision
                     } label: {
                         HStack {
-                            Text("Import .mobileprovision File")
+                            Text("Import .mobileprovision / .ipa")
                                 .foregroundColor(.blue)
                             Spacer()
                             if let name = certificateManager.provisionFileName {

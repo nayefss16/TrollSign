@@ -70,9 +70,26 @@ final class CertificateManager: ObservableObject {
         hasP12 || hasMobileProvision
     }
 
+    var embeddedAppProvisionURL: URL? {
+        let candidate = Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision")
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        return Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+    }
+
+    var hasEmbeddedAppProfile: Bool {
+        embeddedAppProvisionURL != nil
+    }
+
     init() {
         self.password = KeychainHelper.loadPassword()
         reloadState()
+        // For sideloaders who only have a .p12 file, automatically load TrollSign's own
+        // embedded.mobileprovision from the app bundle unless the user explicitly removed it.
+        if !hasMobileProvision, !UserDefaults.standard.bool(forKey: "cert.userRemoved") {
+            _ = try? importEmbeddedAppProfile()
+        }
     }
 
     func reloadState() {
@@ -109,28 +126,83 @@ final class CertificateManager: ObservableObject {
         AppDirectories.ensureDirectory(AppDirectories.certificatesDirectory)
         try data.write(to: p12URL, options: .atomic)
         UserDefaults.standard.set(url.lastPathComponent, forKey: "cert.p12Name")
+        UserDefaults.standard.set(false, forKey: "cert.userRemoved")
+
+        // If user only imported a .p12 (common for sideloaders), auto-load TrollSign's embedded profile
+        if !FileManager.default.fileExists(atPath: mobileProvisionURL.path) {
+            _ = try? importEmbeddedAppProfile()
+        }
         reloadState()
+    }
+
+    @discardableResult
+    func importEmbeddedAppProfile() throws -> ProvisioningProfileInfo {
+        guard let embeddedURL = embeddedAppProvisionURL else {
+            throw CertificateImportError.invalidFile(
+                "No embedded.mobileprovision was found inside TrollSign.app. Import a .mobileprovision file or any signed .ipa instead."
+            )
+        }
+        let data = try Data(contentsOf: embeddedURL)
+        let parsed = try ProvisioningParser.parse(data: data)
+
+        AppDirectories.ensureDirectory(AppDirectories.certificatesDirectory)
+        try data.write(to: mobileProvisionURL, options: .atomic)
+        UserDefaults.standard.set("App Embedded Profile", forKey: "cert.provName")
+        UserDefaults.standard.set(false, forKey: "cert.userRemoved")
+        self.profileInfo = parsed
+        reloadState()
+        return parsed
     }
 
     func importMobileProvision(from url: URL) throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-        let data: Data
+        let rawData: Data
         do {
-            data = try Data(contentsOf: url)
+            rawData = try Data(contentsOf: url)
         } catch {
-            throw CertificateImportError.invalidFile("Failed to read .mobileprovision file: \(error.localizedDescription)")
+            throw CertificateImportError.invalidFile("Failed to read file: \(error.localizedDescription)")
+        }
+
+        // Also support extracting embedded.mobileprovision directly from any signed .ipa or .zip archive
+        let provData: Data
+        let provLabel: String
+        let isZipMagic = rawData.count >= 4 && rawData[0] == 0x50 && rawData[1] == 0x4B && rawData[2] == 0x03 && rawData[3] == 0x04
+        if isZipMagic || url.pathExtension.lowercased() == "ipa" || url.pathExtension.lowercased() == "zip" {
+            guard let extracted = extractMobileProvisionFromArchive(at: url) else {
+                throw CertificateImportError.invalidFile("No embedded.mobileprovision was found inside \(url.lastPathComponent).")
+            }
+            provData = extracted
+            provLabel = "From \(url.lastPathComponent)"
+        } else {
+            provData = rawData
+            provLabel = url.lastPathComponent
         }
 
         // Validate provisioning profile before saving
-        let parsed = try ProvisioningParser.parse(data: data)
+        let parsed = try ProvisioningParser.parse(data: provData)
 
         AppDirectories.ensureDirectory(AppDirectories.certificatesDirectory)
-        try data.write(to: mobileProvisionURL, options: .atomic)
-        UserDefaults.standard.set(url.lastPathComponent, forKey: "cert.provName")
+        try provData.write(to: mobileProvisionURL, options: .atomic)
+        UserDefaults.standard.set(provLabel, forKey: "cert.provName")
+        UserDefaults.standard.set(false, forKey: "cert.userRemoved")
         self.profileInfo = parsed
         reloadState()
+    }
+
+    private func extractMobileProvisionFromArchive(at url: URL) -> Data? {
+        guard let archive = try? Archive(url: url, accessMode: .read) else { return nil }
+        for entry in archive where entry.type == .file {
+            let lower = entry.path.lowercased()
+            if lower.hasSuffix(".mobileprovision") && !lower.contains("__macosx/") {
+                var data = Data()
+                if (try? archive.extract(entry) { data.append($0) }) != nil, !data.isEmpty {
+                    return data
+                }
+            }
+        }
+        return nil
     }
 
     /// Imports a `.pem` file containing a certificate chain and private key (combined PEM),
@@ -175,6 +247,7 @@ final class CertificateManager: ObservableObject {
         try? fm.removeItem(at: mobileProvisionURL)
         UserDefaults.standard.removeObject(forKey: "cert.p12Name")
         UserDefaults.standard.removeObject(forKey: "cert.provName")
+        UserDefaults.standard.set(true, forKey: "cert.userRemoved")
         KeychainHelper.deletePassword()
         password = ""
         reloadState()
@@ -245,18 +318,34 @@ final class CertificateManager: ObservableObject {
         guard let extractedP12 = p12Data, let extractedP12Name = p12Name else {
             throw CertificateImportError.invalidFile("No .p12 file was found inside the certificate archive.")
         }
-        guard let extractedProv = provData, let extractedProvName = provName else {
-            throw CertificateImportError.invalidFile("No .mobileprovision file was found inside the certificate archive.")
+
+        // Support sideload bundles that only include .p12 by falling back to existing or embedded app profile
+        let finalProvData: Data
+        let finalProvName: String
+        if let extractedProv = provData, let extractedProvName = provName {
+            finalProvData = extractedProv
+            finalProvName = extractedProvName
+        } else if let embeddedURL = embeddedAppProvisionURL, let embeddedData = try? Data(contentsOf: embeddedURL) {
+            finalProvData = embeddedData
+            finalProvName = "App Embedded Profile"
+        } else if let existingData = try? Data(contentsOf: mobileProvisionURL) {
+            finalProvData = existingData
+            finalProvName = provisionFileName ?? "embedded.mobileprovision"
+        } else {
+            throw CertificateImportError.invalidFile(
+                "No .mobileprovision file was found inside the archive and TrollSign has no embedded provisioning profile."
+            )
         }
 
         // Validate provisioning profile before writing
-        let parsedProfile = try ProvisioningParser.parse(data: extractedProv)
+        let parsedProfile = try ProvisioningParser.parse(data: finalProvData)
 
         AppDirectories.ensureDirectory(AppDirectories.certificatesDirectory)
         try extractedP12.write(to: p12URL, options: .atomic)
-        try extractedProv.write(to: mobileProvisionURL, options: .atomic)
+        try finalProvData.write(to: mobileProvisionURL, options: .atomic)
         UserDefaults.standard.set(extractedP12Name, forKey: "cert.p12Name")
-        UserDefaults.standard.set(extractedProvName, forKey: "cert.provName")
+        UserDefaults.standard.set(finalProvName, forKey: "cert.provName")
+        UserDefaults.standard.set(false, forKey: "cert.userRemoved")
 
         // Collect and cryptographically verify password candidates using OpenSSL PKCS12_parse
         var candidates: [String] = []
