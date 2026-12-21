@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private enum SettingsImportTarget: String, Identifiable {
+    case bundle
     case p12
     case mobileProvision
     case tlsPEM
@@ -24,8 +26,10 @@ struct SettingsView: View {
     @EnvironmentObject private var certificateManager: CertificateManager
     @EnvironmentObject private var settings: SigningSettings
     @EnvironmentObject private var libraryStore: AppLibraryStore
+    @EnvironmentObject private var coordinator: ImportCoordinator
 
     @State private var activeImportPicker: SettingsImportTarget?
+    @State private var showBundleImportDialog = false
     @State private var showRemoveCertificateDialog = false
     @State private var activeAlert: SettingsAlert?
     @State private var tempCacheSizeText: String = "0.0 MB"
@@ -64,8 +68,22 @@ struct SettingsView: View {
                 // Section 2 — Certificate
                 Section(
                     header: Text("CERTIFICATE"),
-                    footer: Text("Certificates are stored locally on your device and used offline by zsign.")
+                    footer: Text("Import a sideloading certificate bundle (.zip / URL) to auto-extract .p12, .mobileprovision, and password, or import files individually. Certificates stay offline on your device.")
                 ) {
+                    Button {
+                        showBundleImportDialog = true
+                    } label: {
+                        HStack {
+                            Text("Import Sideload Certificate (.zip / URL)")
+                                .foregroundColor(.blue)
+                                .font(.system(size: 16, weight: .medium))
+                            Spacer()
+                            Image(systemName: "arrow.down.doc")
+                                .foregroundColor(.blue)
+                                .font(.system(size: 15))
+                        }
+                    }
+
                     Button {
                         activeImportPicker = .p12
                     } label: {
@@ -239,6 +257,7 @@ struct SettingsView: View {
                 }
                 .ignoresSafeArea()
             }
+            .background(bundleImportDialogHost)
             .background(removeCertificateDialogHost)
             .alert(item: $activeAlert) { alert in
                 switch alert {
@@ -252,6 +271,29 @@ struct SettingsView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private var bundleImportDialogHost: some View {
+        Color.clear
+            .confirmationDialog(
+                "Import Sideload Certificate",
+                isPresented: $showBundleImportDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Import Certificate .zip File") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        activeImportPicker = .bundle
+                    }
+                }
+                Button("Download Certificate from URL") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        presentCertBundleURLAlert()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Supports .zip and .esigncert bundles containing .p12, .mobileprovision, and password.")
+            }
     }
 
     private var removeCertificateDialogHost: some View {
@@ -323,6 +365,15 @@ struct SettingsView: View {
     private func handleFileImport(url: URL, target: SettingsImportTarget) {
         do {
             switch target {
+            case .bundle:
+                let result = try certificateManager.importCertificateBundle(from: url)
+                let passNote = result.passwordVerified
+                    ? "Password was detected and verified automatically."
+                    : "Enter your certificate password in the field below."
+                activeAlert = .info(
+                    title: "Certificate Imported",
+                    message: "Team: \(result.teamName)\nExpires: \(result.expirationDateFormatted)\n\n\(passNote)"
+                )
             case .p12:
                 try certificateManager.importP12(from: url)
             case .mobileProvision:
@@ -336,5 +387,62 @@ struct SettingsView: View {
                 message: error.localizedDescription
             )
         }
+    }
+
+    private func presentCertBundleURLAlert() {
+        guard let rootVC = topMostViewController() else { return }
+
+        let alert = UIAlertController(
+            title: "Download Certificate",
+            message: "Paste a direct link to your sideloading certificate .zip file.",
+            preferredStyle: .alert
+        )
+        alert.addTextField { textField in
+            textField.placeholder = "https://example.com/certificate.zip"
+            textField.keyboardType = .URL
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
+            textField.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Import", style: .default) { _ in
+            let urlText = alert.textFields?.first?.text ?? ""
+            downloadCertificateBundle(from: urlText)
+        })
+
+        rootVC.present(alert, animated: true)
+    }
+
+    private func downloadCertificateBundle(from urlString: String) {
+        coordinator.hudMessage = "Importing Certificate..."
+        Task {
+            do {
+                let result = try await certificateManager.downloadAndImportCertificateBundle(from: urlString)
+                coordinator.hudMessage = nil
+                let passNote = result.passwordVerified
+                    ? "Password was detected and verified automatically."
+                    : "Enter your certificate password in the field below."
+                activeAlert = .info(
+                    title: "Certificate Imported",
+                    message: "Team: \(result.teamName)\nExpires: \(result.expirationDateFormatted)\n\n\(passNote)"
+                )
+            } catch {
+                coordinator.hudMessage = nil
+                activeAlert = .info(
+                    title: "Import Failed",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+        var top = keyWindow?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
     }
 }

@@ -1,9 +1,17 @@
 import Foundation
 import Combine
+import ZIPFoundation
+
+struct CertificateBundleImportResult {
+    let teamName: String
+    let expirationDateFormatted: String
+    let passwordVerified: Bool
+}
 
 enum CertificateImportError: LocalizedError {
     case accessDenied
     case invalidFile(String)
+    case invalidURL
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +19,8 @@ enum CertificateImportError: LocalizedError {
             return "Permission was denied while accessing the selected file."
         case .invalidFile(let msg):
             return msg
+        case .invalidURL:
+            return "Please enter a valid http:// or https:// certificate bundle URL."
         }
     }
 }
@@ -168,6 +178,174 @@ final class CertificateManager: ObservableObject {
         KeychainHelper.deletePassword()
         password = ""
         reloadState()
+    }
+
+    /// Imports a sideloading certificate bundle (`.zip`, `.esigncert`, `.ksign`) containing a `.p12`,
+    /// a `.mobileprovision`, and optionally a password file (`.txt` / `.json`).
+    func importCertificateBundle(from url: URL) throws -> CertificateBundleImportResult {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let archive: Archive
+        do {
+            archive = try Archive(url: url, accessMode: .read)
+        } catch {
+            throw CertificateImportError.invalidFile("Could not open certificate archive: \(error.localizedDescription)")
+        }
+
+        var p12Data: Data?
+        var p12Name: String?
+        var provData: Data?
+        var provName: String?
+        var textContents: [String] = []
+        var jsonPasswordCandidates: [String] = []
+
+        for entry in archive where entry.type == .file {
+            let path = entry.path
+            let fileName = (path as NSString).lastPathComponent
+            if path.contains("__MACOSX/") || fileName.hasPrefix("._") || fileName.hasPrefix(".") {
+                continue
+            }
+
+            let ext = (fileName as NSString).pathExtension.lowercased()
+
+            if (ext == "p12" || ext == "pfx"), p12Data == nil {
+                var data = Data()
+                _ = try archive.extract(entry) { data.append($0) }
+                if !data.isEmpty {
+                    p12Data = data
+                    p12Name = fileName
+                }
+            } else if ext == "mobileprovision", provData == nil {
+                var data = Data()
+                _ = try archive.extract(entry) { data.append($0) }
+                if !data.isEmpty {
+                    provData = data
+                    provName = fileName
+                }
+            } else if (ext == "txt" || ext == "text" || fileName.lowercased().contains("pass")), entry.uncompressedSize <= 65_536 {
+                var data = Data()
+                _ = try? archive.extract(entry) { data.append($0) }
+                if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) {
+                    textContents.append(text)
+                }
+            } else if ext == "json", entry.uncompressedSize <= 65_536 {
+                var data = Data()
+                _ = try? archive.extract(entry) { data.append($0) }
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    for key in ["password", "pass", "p12Password", "p12_password", "pwd"] {
+                        if let val = obj[key] as? String {
+                            jsonPasswordCandidates.append(val)
+                        }
+                    }
+                }
+            }
+        }
+
+        guard let extractedP12 = p12Data, let extractedP12Name = p12Name else {
+            throw CertificateImportError.invalidFile("No .p12 file was found inside the certificate archive.")
+        }
+        guard let extractedProv = provData, let extractedProvName = provName else {
+            throw CertificateImportError.invalidFile("No .mobileprovision file was found inside the certificate archive.")
+        }
+
+        // Validate provisioning profile before writing
+        let parsedProfile = try ProvisioningParser.parse(data: extractedProv)
+
+        AppDirectories.ensureDirectory(AppDirectories.certificatesDirectory)
+        try extractedP12.write(to: p12URL, options: .atomic)
+        try extractedProv.write(to: mobileProvisionURL, options: .atomic)
+        UserDefaults.standard.set(extractedP12Name, forKey: "cert.p12Name")
+        UserDefaults.standard.set(extractedProvName, forKey: "cert.provName")
+
+        // Collect and cryptographically verify password candidates using OpenSSL PKCS12_parse
+        var candidates: [String] = []
+        candidates.append(contentsOf: jsonPasswordCandidates)
+        for text in textContents {
+            candidates.append(contentsOf: extractPasswordCandidates(from: text))
+        }
+        candidates.append(contentsOf: [
+            "",
+            "1",
+            "123456",
+            "1234",
+            "AppleP12.com",
+            "applep12.com",
+            "kravasign",
+            "dxsign",
+            "maplesign"
+        ])
+
+        var seen = Set<String>()
+        var verifiedPassword: String?
+        for candidate in candidates where seen.insert(candidate).inserted {
+            if ZSignBridge.validateP12(atPath: p12URL.path, password: candidate, errorMessage: nil) {
+                verifiedPassword = candidate
+                break
+            }
+        }
+
+        if let verifiedPassword {
+            self.password = verifiedPassword
+        }
+
+        self.profileInfo = parsedProfile
+        reloadState()
+
+        return CertificateBundleImportResult(
+            teamName: parsedProfile.teamName,
+            expirationDateFormatted: parsedProfile.formattedExpirationDate,
+            passwordVerified: verifiedPassword != nil
+        )
+    }
+
+    func downloadAndImportCertificateBundle(from rawURLString: String) async throws -> CertificateBundleImportResult {
+        let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            throw CertificateImportError.invalidURL
+        }
+
+        let (tempFileURL, response) = try await URLSession.shared.download(from: url)
+        defer { try? FileManager.default.removeItem(at: tempFileURL) }
+
+        if let httpResponse = response as? HTTPURLResponse,
+           !(200...299).contains(httpResponse.statusCode) {
+            throw CertificateImportError.invalidFile("Server returned HTTP \(httpResponse.statusCode).")
+        }
+
+        return try importCertificateBundle(from: tempFileURL)
+    }
+
+    private func extractPasswordCandidates(from text: String) -> [String] {
+        var results: [String] = []
+        let trimmedWhole = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedWhole.isEmpty && !trimmedWhole.contains("\n") && trimmedWhole.count <= 128 {
+            results.append(trimmedWhole)
+        }
+
+        let lines = text.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+
+            // Check labeled formats such as "Password: 123456", "Pass = abc", "كلمة المرور: 123"
+            for sep in [":", "="] {
+                if let range = line.range(of: sep) {
+                    let keyPart = line[..<range.lowerBound].lowercased()
+                    let valPart = line[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !valPart.isEmpty && (keyPart.contains("pass") || keyPart.contains("pwd") || keyPart.contains("pw") || keyPart.contains("كلمة") || keyPart.contains("الرمز")) {
+                        results.append(valPart)
+                    }
+                }
+            }
+
+            if line.count <= 64 && !line.contains(" ") {
+                results.append(line)
+            }
+        }
+        return results
     }
 
     private func extractPEMBlocks(from pem: String, header: String) -> [String] {
