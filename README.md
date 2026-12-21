@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="TrollSign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="TrollSign App Icon" width="128" height="128" style="border-radius: 28px;" />
+  <img src="assets/icon.png" alt="TrollSign App Icon" width="128" height="128" />
   <h1>TrollSign</h1>
   <p>On-device iOS IPA signer built in SwiftUI (iOS 15.0+) with a minimal native iOS interface.</p>
   <p>
