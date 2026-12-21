@@ -13,7 +13,7 @@ enum LocalHTTPSServerError: LocalizedError {
         case .tlsSetupFailed(let detail):
             return "TLS certificate setup failed: \(detail)"
         case .bindFailed(let detail):
-            return "Could not start local HTTPS server: \(detail)"
+            return "Could not start local server: \(detail)"
         }
     }
 }
@@ -32,7 +32,32 @@ final class LocalHTTPSServer {
 
     private(set) var activePort: Int?
 
-    func start(port: Int, certURL: URL, keyURL: URL, payload: HostedInstallPayload) throws {
+    /// Starts a plain local HTTP server on `127.0.0.1` for Semi-Local `itms-services://` installs.
+    /// Returns the actual bound port (automatically falls back to an ephemeral port if `port` is busy).
+    @discardableResult
+    func startHTTP(port: Int, payload: HostedInstallPayload) throws -> Int {
+        stop()
+        updatePayload(payload)
+
+        let eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+        let bootstrap = ServerBootstrap(group: eventLoopGroup)
+            .serverChannelOption(ChannelOptions.backlog, value: 256)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { [weak self] channel in
+                channel.pipeline.configureHTTPServerPipeline(withErrorHandling: true).flatMap {
+                    channel.pipeline.addHandler(InstallHTTPHandler(payloadProvider: {
+                        self?.readPayload()
+                    }))
+                }
+            }
+            .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+
+        return try bind(bootstrap: bootstrap, group: eventLoopGroup, preferredPort: port)
+    }
+
+    /// Starts a TLS/HTTPS server on `127.0.0.1` using the provided PEM certificate chain and private key.
+    @discardableResult
+    func start(port: Int, certURL: URL, keyURL: URL, payload: HostedInstallPayload) throws -> Int {
         stop()
         updatePayload(payload)
 
@@ -68,11 +93,23 @@ final class LocalHTTPSServer {
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
 
+        return try bind(bootstrap: bootstrap, group: eventLoopGroup, preferredPort: port)
+    }
+
+    private func bind(bootstrap: ServerBootstrap, group eventLoopGroup: MultiThreadedEventLoopGroup, preferredPort: Int) throws -> Int {
         do {
-            let channel = try bootstrap.bind(host: "127.0.0.1", port: port).wait()
+            let channel: Channel
+            do {
+                channel = try bootstrap.bind(host: "127.0.0.1", port: preferredPort).wait()
+            } catch {
+                // Fallback to an OS-assigned free port if the configured port is busy
+                channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
+            }
+            let boundPort = channel.localAddress?.port ?? preferredPort
             self.group = eventLoopGroup
             self.serverChannel = channel
-            self.activePort = port
+            self.activePort = boundPort
+            return boundPort
         } catch {
             try? eventLoopGroup.syncShutdownGracefully()
             throw LocalHTTPSServerError.bindFailed(error.localizedDescription)
@@ -141,15 +178,14 @@ private final class InstallHTTPHandler: ChannelInboundHandler {
 
     private func handleRequest(_ request: HTTPRequestHead, context: ChannelHandlerContext) {
         guard let payload = payloadProvider() else {
-            sendSimpleResponse(context: context, status: .serviceUnavailable, contentType: "text/plain", body: Data("No active install payload".utf8))
+            sendDataResponse(context: context, status: .serviceUnavailable, contentType: "text/plain", data: Data("No active install payload".utf8), headOnly: false)
             return
         }
 
         let path = request.uri.split(separator: "?").first.map(String.init) ?? request.uri
         let isHead = (request.method == .HEAD)
 
-        switch path {
-        case "/manifest.plist":
+        if path == "/manifest.plist" {
             sendDataResponse(
                 context: context,
                 status: .ok,
@@ -157,7 +193,7 @@ private final class InstallHTTPHandler: ChannelInboundHandler {
                 data: payload.manifestData,
                 headOnly: isHead
             )
-        case "/icon.png":
+        } else if path == "/icon.png" {
             if let iconData = payload.iconData {
                 sendDataResponse(
                     context: context,
@@ -167,9 +203,9 @@ private final class InstallHTTPHandler: ChannelInboundHandler {
                     headOnly: isHead
                 )
             } else {
-                sendSimpleResponse(context: context, status: .notFound, contentType: "text/plain", body: Data("No icon".utf8))
+                sendDataResponse(context: context, status: .notFound, contentType: "text/plain", data: Data("No icon".utf8), headOnly: isHead)
             }
-        case "/app.ipa":
+        } else if path == "/app.ipa" || (path.hasPrefix("/app_") && path.hasSuffix(".ipa")) {
             streamFile(
                 context: context,
                 fileURL: payload.ipaURL,
@@ -177,13 +213,11 @@ private final class InstallHTTPHandler: ChannelInboundHandler {
                 rangeHeader: request.headers.first(name: "Range"),
                 headOnly: isHead
             )
-        default:
-            sendSimpleResponse(context: context, status: .notFound, contentType: "text/plain", body: Data("Not Found".utf8))
+        } else if path == "/" {
+            sendDataResponse(context: context, status: .ok, contentType: "text/plain", data: Data("TrollSign Local Server".utf8), headOnly: isHead)
+        } else {
+            sendDataResponse(context: context, status: .notFound, contentType: "text/plain", data: Data("Not Found".utf8), headOnly: isHead)
         }
-    }
-
-    private func sendSimpleResponse(context: ChannelHandlerContext, status: HTTPResponseStatus, contentType: String, body: Data) {
-        sendDataResponse(context: context, status: status, contentType: contentType, data: body, headOnly: false)
     }
 
     private func sendDataResponse(
@@ -223,7 +257,7 @@ private final class InstallHTTPHandler: ChannelInboundHandler {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let totalSize = (attrs[.size] as? NSNumber)?.int64Value,
               totalSize > 0 else {
-            sendSimpleResponse(context: context, status: .notFound, contentType: "text/plain", body: Data("IPA not found".utf8))
+            sendDataResponse(context: context, status: .notFound, contentType: "text/plain", data: Data("IPA not found".utf8), headOnly: headOnly)
             return
         }
 

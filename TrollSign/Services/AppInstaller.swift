@@ -3,6 +3,7 @@ import UIKit
 
 enum AppInstallerError: LocalizedError {
     case invalidManifestServerURL
+    case missingTrustedLoopbackCert
     case tlsCertificateGenerationFailed(String)
     case failedToOpenITMSURL
 
@@ -10,6 +11,8 @@ enum AppInstallerError: LocalizedError {
         switch self {
         case .invalidManifestServerURL:
             return "Please configure a valid HTTPS Custom Manifest Server URL in Settings (e.g. https://example.com/manifest.plist)."
+        case .missingTrustedLoopbackCert:
+            return "HTTPS Loopback requires a trusted .pem certificate. Import one in Settings or switch Server Mode to Semi-Local."
         case .tlsCertificateGenerationFailed(let detail):
             return "Could not prepare local TLS certificate: \(detail)"
         case .failedToOpenITMSURL:
@@ -24,6 +27,10 @@ final class AppInstaller: ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var keepAliveTimer: Timer?
 
+    private static let strictURLQueryAllowed: CharacterSet = {
+        CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+    }()
+
     func install(
         signedIPAURL: URL,
         displayName: String,
@@ -33,11 +40,40 @@ final class AppInstaller: ObservableObject {
         settings: SigningSettings,
         certificateManager: CertificateManager
     ) async throws {
+        let preferredPort = (settings.serverPort >= 1024 && settings.serverPort <= 65535) ? settings.serverPort : 8443
+        let token = UUID().uuidString.prefix(8)
+        let ipaPath = "/app_\(token).ipa"
+
         let manifestURLString: String
 
         switch settings.serverMode {
+        case .semiLocal:
+            // Serve the signed IPA over local HTTP loopback (127.0.0.1) so the IPA never leaves the device,
+            // while generating a trusted HTTPS manifest.plist via api.palera.in/genPlist.
+            let placeholderManifest = buildManifestPlist(
+                ipaURLString: "http://127.0.0.1:\(preferredPort)\(ipaPath)",
+                iconURLString: nil,
+                bundleID: bundleID,
+                version: version,
+                title: displayName
+            )
+            let payload = HostedInstallPayload(
+                manifestData: placeholderManifest,
+                ipaURL: signedIPAURL,
+                iconData: iconData
+            )
+            let boundPort = try server.startHTTP(port: preferredPort, payload: payload)
+            beginBackgroundKeepAlive()
+
+            let localIPAURL = "http://127.0.0.1:\(boundPort)\(ipaPath)"
+            manifestURLString = buildSemiLocalManifestURL(
+                bundleID: bundleID,
+                displayName: displayName,
+                version: version,
+                fetchURL: localIPAURL
+            )
+
         case .httpsLoopback:
-            let port = (settings.serverPort >= 1024 && settings.serverPort <= 65535) ? settings.serverPort : 8443
             let host = settings.loopbackHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "app.localhost.direct"
                 : settings.loopbackHost.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,8 +83,15 @@ final class AppInstaller: ObservableObject {
                 certificateManager: certificateManager
             )
 
-            let baseURL = "https://\(host):\(port)"
-            let ipaEndpoint = "\(baseURL)/app.ipa"
+            let initialPayload = HostedInstallPayload(
+                manifestData: Data(),
+                ipaURL: signedIPAURL,
+                iconData: iconData
+            )
+            let boundPort = try server.start(port: preferredPort, certURL: certURL, keyURL: keyURL, payload: initialPayload)
+
+            let baseURL = "https://\(host):\(boundPort)"
+            let ipaEndpoint = "\(baseURL)\(ipaPath)"
             let iconEndpoint = iconData != nil ? "\(baseURL)/icon.png" : nil
             let manifestData = buildManifestPlist(
                 ipaURLString: ipaEndpoint,
@@ -57,14 +100,11 @@ final class AppInstaller: ObservableObject {
                 version: version,
                 title: displayName
             )
-
-            let payload = HostedInstallPayload(
+            server.updatePayload(HostedInstallPayload(
                 manifestData: manifestData,
                 ipaURL: signedIPAURL,
                 iconData: iconData
-            )
-
-            try server.start(port: port, certURL: certURL, keyURL: keyURL, payload: payload)
+            ))
             beginBackgroundKeepAlive()
             manifestURLString = "\(baseURL)/manifest.plist"
 
@@ -74,17 +114,29 @@ final class AppInstaller: ObservableObject {
                 throw AppInstallerError.invalidManifestServerURL
             }
 
-            // If user provided a base URL, also start local HTTPS server on loopback if needed, or construct manifest URL
-            if raw.lowercased().hasSuffix(".plist") {
+            if raw.lowercased().contains("genplist") {
+                let boundPort = try server.startHTTP(
+                    port: preferredPort,
+                    payload: HostedInstallPayload(manifestData: Data(), ipaURL: signedIPAURL, iconData: iconData)
+                )
+                beginBackgroundKeepAlive()
+                let localIPAURL = "http://127.0.0.1:\(boundPort)\(ipaPath)"
+                manifestURLString = buildSemiLocalManifestURL(
+                    endpoint: raw,
+                    bundleID: bundleID,
+                    displayName: displayName,
+                    version: version,
+                    fetchURL: localIPAURL
+                )
+            } else if raw.lowercased().hasSuffix(".plist") {
                 manifestURLString = raw
             } else {
                 let trimmed = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
-                let port = (settings.serverPort >= 1024 && settings.serverPort <= 65535) ? settings.serverPort : 8443
                 let (certURL, keyURL) = try resolveTLSCertificatePair(
                     host: URL(string: raw)?.host ?? "localhost",
                     certificateManager: certificateManager
                 )
-                let ipaEndpoint = "\(trimmed)/app.ipa"
+                let ipaEndpoint = "\(trimmed)\(ipaPath)"
                 let iconEndpoint = iconData != nil ? "\(trimmed)/icon.png" : nil
                 let manifestData = buildManifestPlist(
                     ipaURLString: ipaEndpoint,
@@ -94,7 +146,7 @@ final class AppInstaller: ObservableObject {
                     title: displayName
                 )
                 try server.start(
-                    port: port,
+                    port: preferredPort,
                     certURL: certURL,
                     keyURL: keyURL,
                     payload: HostedInstallPayload(manifestData: manifestData, ipaURL: signedIPAURL, iconData: iconData)
@@ -104,8 +156,7 @@ final class AppInstaller: ObservableObject {
             }
         }
 
-        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=?"))
-        guard let encodedManifest = manifestURLString.addingPercentEncoding(withAllowedCharacters: allowed),
+        guard let encodedManifest = manifestURLString.addingPercentEncoding(withAllowedCharacters: Self.strictURLQueryAllowed),
               let itmsURL = URL(string: "itms-services://?action=download-manifest&url=\(encodedManifest)") else {
             throw AppInstallerError.failedToOpenITMSURL
         }
@@ -126,6 +177,21 @@ final class AppInstaller: ObservableObject {
         keepAliveTimer = nil
         server.stop()
         endBackgroundKeepAlive()
+    }
+
+    private func buildSemiLocalManifestURL(
+        endpoint: String = "https://api.palera.in/genPlist",
+        bundleID: String,
+        displayName: String,
+        version: String,
+        fetchURL: String
+    ) -> String {
+        let encBundle = bundleID.addingPercentEncoding(withAllowedCharacters: Self.strictURLQueryAllowed) ?? bundleID
+        let encName = displayName.addingPercentEncoding(withAllowedCharacters: Self.strictURLQueryAllowed) ?? displayName
+        let encVersion = version.addingPercentEncoding(withAllowedCharacters: Self.strictURLQueryAllowed) ?? version
+        let encFetch = fetchURL.addingPercentEncoding(withAllowedCharacters: Self.strictURLQueryAllowed) ?? fetchURL
+        let base = endpoint.hasSuffix("?") ? String(endpoint.dropLast()) : endpoint
+        return "\(base)?bundleid=\(encBundle)&name=\(encName)&version=\(encVersion)&fetchurl=\(encFetch)"
     }
 
     private func resolveTLSCertificatePair(host: String, certificateManager: CertificateManager) throws -> (URL, URL) {
@@ -202,13 +268,13 @@ final class AppInstaller: ObservableObject {
     private func beginBackgroundKeepAlive() {
         endBackgroundKeepAlive()
 
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TrollSignLocalHTTPSInstall") { [weak self] in
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TrollSignLocalInstallServer") { [weak self] in
             self?.stopServer()
         }
 
-        // Automatically stop server after 5 minutes if user completed installation
+        // Automatically stop server after 10 minutes
         keepAliveTimer?.invalidate()
-        keepAliveTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+        keepAliveTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.stopServer()
             }

@@ -112,7 +112,7 @@ struct SettingsView: View {
                 // Section 3 — Signing & Installation
                 Section(
                     header: Text("INSTALLATION"),
-                    footer: Text("iOS requires HTTPS for itms-services installation. Use a loopback TLS certificate (e.g. localhost.direct / backloop.dev) or a custom manifest endpoint.")
+                    footer: Text("Semi-Local serves the signed IPA from 127.0.0.1 while generating a trusted HTTPS manifest via api.palera.in — no .pem certificate required. Switch to HTTPS Loopback if using a trusted loopback .pem certificate.")
                 ) {
                     Toggle("Show Install Confirmation", isOn: $settings.showInstallConfirmation)
                     Toggle("Force Re-sign", isOn: $settings.forceResign)
@@ -152,37 +152,37 @@ struct SettingsView: View {
                                 .multilineTextAlignment(.trailing)
                                 .foregroundColor(.secondary)
                         }
-                    } else {
+
+                        Button {
+                            activeImportPicker = .tlsPEM
+                        } label: {
+                            HStack {
+                                Text("Import Server .pem Certificate")
+                                    .foregroundColor(.blue)
+                                Spacer()
+                                if certificateManager.hasCustomTLS {
+                                    Text("Imported")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.green)
+                                }
+                            }
+                        }
+
+                        if certificateManager.hasCustomTLS {
+                            Button("Remove Server .pem Certificate", role: .destructive) {
+                                certificateManager.removeCustomTLS()
+                            }
+                        }
+                    } else if settings.serverMode == .customManifestServer {
                         HStack {
                             Text("Manifest URL")
                             Spacer()
-                            TextField("https://example.com", text: $settings.customManifestBaseURL)
+                            TextField("https://example.com/genPlist", text: $settings.customManifestBaseURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .disableAutocorrection(true)
                                 .multilineTextAlignment(.trailing)
                                 .foregroundColor(.secondary)
-                        }
-                    }
-
-                    Button {
-                        activeImportPicker = .tlsPEM
-                    } label: {
-                        HStack {
-                            Text("Import Server .pem Certificate")
-                                .foregroundColor(.blue)
-                            Spacer()
-                            if certificateManager.hasCustomTLS {
-                                Text("Imported")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.green)
-                            }
-                        }
-                    }
-
-                    if certificateManager.hasCustomTLS {
-                        Button("Remove Server .pem Certificate", role: .destructive) {
-                            certificateManager.removeCustomTLS()
                         }
                     }
                 }

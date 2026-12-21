@@ -306,8 +306,6 @@ final class ImportCoordinator: NSObject, ObservableObject {
                 certificateManager: certificateManager
             )
 
-            // Brief pause so user sees "Installing..." transition smoothly into iOS install alert
-            try? await Task.sleep(nanoseconds: 500_000_000)
             hudMessage = nil
         } catch {
             hudMessage = nil

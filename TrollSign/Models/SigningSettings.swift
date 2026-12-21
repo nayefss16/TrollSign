@@ -2,6 +2,7 @@ import Foundation
 import Combine
 
 enum LocalServerMode: String, CaseIterable, Identifiable {
+    case semiLocal = "Semi-Local"
     case httpsLoopback = "HTTPS Loopback"
     case customManifestServer = "Custom Manifest Server"
 
@@ -13,7 +14,7 @@ final class SigningSettings: ObservableObject {
         static let showInstallConfirmation = "settings.showInstallConfirmation"
         static let forceResign = "settings.forceResign"
         static let removeProvisioningProfile = "settings.removeProvisioningProfile"
-        static let serverMode = "settings.serverMode"
+        static let serverMode = "settings.serverMode.v2"
         static let serverPort = "settings.serverPort"
         static let loopbackHost = "settings.loopbackHost"
         static let customManifestBaseURL = "settings.customManifestBaseURL"
@@ -67,7 +68,7 @@ final class SigningSettings: ObservableObject {
            let parsedMode = LocalServerMode(rawValue: rawMode) {
             self.serverMode = parsedMode
         } else {
-            self.serverMode = .httpsLoopback
+            self.serverMode = .semiLocal
         }
 
         let storedPort = defaults.integer(forKey: Keys.serverPort)
