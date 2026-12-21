@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct TrollSignApp: App {
+    @UIApplicationDelegateAdaptor(TrollSignAppDelegate.self) private var appDelegate
+
     @StateObject private var libraryStore: AppLibraryStore
     @StateObject private var certificateManager: CertificateManager
     @StateObject private var settings: SigningSettings

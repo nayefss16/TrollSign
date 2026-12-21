@@ -29,8 +29,6 @@ struct SettingsView: View {
     @EnvironmentObject private var coordinator: ImportCoordinator
 
     @State private var activeImportPicker: SettingsImportTarget?
-    @State private var showBundleImportDialog = false
-    @State private var showRemoveCertificateDialog = false
     @State private var activeAlert: SettingsAlert?
     @State private var tempCacheSizeText: String = "0.0 MB"
     @State private var portText: String = "8443"
@@ -71,7 +69,7 @@ struct SettingsView: View {
                     footer: Text("Import a sideloading certificate bundle (.zip / URL) to auto-extract .p12, .mobileprovision, and password, or import files individually. Certificates stay offline on your device.")
                 ) {
                     Button {
-                        showBundleImportDialog = true
+                        presentBundleImportActionSheet()
                     } label: {
                         HStack {
                             Text("Import Sideload Certificate (.zip / URL)")
@@ -122,7 +120,7 @@ struct SettingsView: View {
 
                     if certificateManager.hasAnyCertificateImported {
                         Button("Remove Certificate", role: .destructive) {
-                            showRemoveCertificateDialog = true
+                            presentRemoveCertificateActionSheet()
                         }
                     }
                 }
@@ -257,8 +255,6 @@ struct SettingsView: View {
                 }
                 .ignoresSafeArea()
             }
-            .background(bundleImportDialogHost)
-            .background(removeCertificateDialogHost)
             .alert(item: $activeAlert) { alert in
                 switch alert {
                 case .info(let title, let message):
@@ -273,43 +269,31 @@ struct SettingsView: View {
         .navigationViewStyle(.stack)
     }
 
-    private var bundleImportDialogHost: some View {
-        Color.clear
-            .confirmationDialog(
-                "Import Sideload Certificate",
-                isPresented: $showBundleImportDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Import Certificate .zip File") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        activeImportPicker = .bundle
-                    }
+    private func presentBundleImportActionSheet() {
+        NativeActionSheet.present(
+            title: "Import Sideload Certificate",
+            message: "Supports .zip and .esigncert bundles containing .p12, .mobileprovision, and password.",
+            actions: [
+                ActionSheetOption(title: "Import Certificate .zip File") {
+                    activeImportPicker = .bundle
+                },
+                ActionSheetOption(title: "Download Certificate from URL") {
+                    presentCertBundleURLAlert()
                 }
-                Button("Download Certificate from URL") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        presentCertBundleURLAlert()
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Supports .zip and .esigncert bundles containing .p12, .mobileprovision, and password.")
-            }
+            ]
+        )
     }
 
-    private var removeCertificateDialogHost: some View {
-        Color.clear
-            .confirmationDialog(
-                "Remove Certificate?",
-                isPresented: $showRemoveCertificateDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Remove Certificate", role: .destructive) {
+    private func presentRemoveCertificateActionSheet() {
+        NativeActionSheet.present(
+            title: "Remove Certificate?",
+            message: "This will delete your imported .p12, .mobileprovision, and Keychain password from this device.",
+            actions: [
+                ActionSheetOption(title: "Remove Certificate", style: .destructive) {
                     certificateManager.removeCertificate()
                 }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This will delete your imported .p12, .mobileprovision, and Keychain password from this device.")
-            }
+            ]
+        )
     }
 
     private var certificateStatusText: String {
@@ -390,7 +374,7 @@ struct SettingsView: View {
     }
 
     private func presentCertBundleURLAlert() {
-        guard let rootVC = topMostViewController() else { return }
+        guard let rootVC = NativeActionSheet.topMostViewController() else { return }
 
         let alert = UIAlertController(
             title: "Download Certificate",
@@ -434,15 +418,5 @@ struct SettingsView: View {
                 )
             }
         }
-    }
-
-    private func topMostViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
-        var top = keyWindow?.rootViewController
-        while let presented = top?.presentedViewController {
-            top = presented
-        }
-        return top
     }
 }

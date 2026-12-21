@@ -10,7 +10,24 @@ final class AppLibraryStore: ObservableObject {
     }
 
     init() {
+        migrateLegacyAppsIfNeeded()
         load()
+    }
+
+    private func migrateLegacyAppsIfNeeded() {
+        let fm = FileManager.default
+        let legacyDir = AppDirectories.legacyAppsDirectory
+        guard fm.fileExists(atPath: legacyDir.path),
+              let files = try? fm.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        AppDirectories.ensureDirectory(AppDirectories.appsDirectory)
+        for file in files where file.pathExtension.lowercased() == "ipa" {
+            let dest = AppDirectories.appsDirectory.appendingPathComponent(file.lastPathComponent)
+            if !fm.fileExists(atPath: dest.path) {
+                try? fm.moveItem(at: file, to: dest)
+            }
+        }
     }
 
     func load() {
@@ -33,18 +50,21 @@ final class AppLibraryStore: ObservableObject {
             var updated: [ImportedApp] = []
             var trackedFileNames = Set<String>()
 
-            // Verify existing entries and refresh file sizes
+            // Verify existing entries and refresh file sizes / URL schemes if missing
             for var app in currentApps {
                 guard fm.fileExists(atPath: app.ipaURL.path) else { continue }
                 if let attrs = try? fm.attributesOfItem(atPath: app.ipaURL.path),
                    let size = (attrs[.size] as? NSNumber)?.int64Value {
                     app.fileSizeBytes = size
                 }
+                if app.urlSchemes.isEmpty, let parsed = try? IPAParser.parse(ipaURL: app.ipaURL) {
+                    app.urlSchemes = parsed.urlSchemes
+                }
                 updated.append(app)
                 trackedFileNames.insert(app.ipaFileName)
             }
 
-            // Pick up any untracked .ipa files placed in Apps/ or Documents/ (via iTunes File Sharing)
+            // Pick up any untracked .ipa files placed in Documents/Apps/ or Documents/
             let scanDirs = [AppDirectories.appsDirectory, AppDirectories.documentsDirectory]
             for dir in scanDirs {
                 guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
@@ -88,9 +108,12 @@ final class AppLibraryStore: ObservableObject {
                         buildVersion: parsed.buildVersion,
                         minimumOSVersion: parsed.minimumOSVersion,
                         ipaFileName: targetName,
+                        signedIPAFileName: nil,
                         iconFileName: iconFileName,
                         fileSizeBytes: parsed.fileSizeBytes,
-                        importedAt: Date()
+                        importedAt: Date(),
+                        isInstalled: false,
+                        urlSchemes: parsed.urlSchemes
                     )
                     updated.insert(imported, at: 0)
                     trackedFileNames.insert(targetName)
@@ -141,18 +164,18 @@ final class AppLibraryStore: ObservableObject {
             buildVersion: metadata.buildVersion,
             minimumOSVersion: metadata.minimumOSVersion,
             ipaFileName: ipaFileName,
+            signedIPAFileName: nil,
             iconFileName: iconFileName,
             fileSizeBytes: size,
-            importedAt: Date()
+            importedAt: Date(),
+            isInstalled: false,
+            urlSchemes: metadata.urlSchemes
         )
 
         // Replace existing entry with same bundle ID if already imported so list stays tidy
         if let existingIndex = apps.firstIndex(where: { $0.bundleID == finalBundleID }) {
             let old = apps.remove(at: existingIndex)
-            try? fm.removeItem(at: old.ipaURL)
-            if let oldIcon = old.iconURL {
-                try? fm.removeItem(at: oldIcon)
-            }
+            removeStoredFiles(for: old)
         }
 
         apps.insert(newApp, at: 0)
@@ -168,20 +191,40 @@ final class AppLibraryStore: ObservableObject {
         save()
     }
 
-    func delete(_ app: ImportedApp) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: app.ipaURL)
-        if let iconURL = app.iconURL {
-            try? fm.removeItem(at: iconURL)
+    func markInstalled(appID: UUID, signedIPAFileName: String?) {
+        guard let idx = apps.firstIndex(where: { $0.id == appID }) else { return }
+        if let oldSigned = apps[idx].signedIPAURL, oldSigned.lastPathComponent != signedIPAFileName {
+            try? FileManager.default.removeItem(at: oldSigned)
         }
+        apps[idx].isInstalled = true
+        apps[idx].signedIPAFileName = signedIPAFileName
+        save()
+    }
+
+    /// Completely deletes the app's local IPA, signed IPA copy, icon, metadata entry,
+    /// and attempts system-level app removal when permitted by iOS.
+    func delete(_ app: ImportedApp) {
+        removeStoredFiles(for: app)
         apps.removeAll { $0.id == app.id }
         save()
+        AppLauncher.uninstallSystemApp(bundleID: app.bundleID)
     }
 
     func delete(at offsets: IndexSet, from filteredApps: [ImportedApp]) {
         for index in offsets {
             guard filteredApps.indices.contains(index) else { continue }
             delete(filteredApps[index])
+        }
+    }
+
+    private func removeStoredFiles(for app: ImportedApp) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: app.ipaURL)
+        if let signedURL = app.signedIPAURL {
+            try? fm.removeItem(at: signedURL)
+        }
+        if let iconURL = app.iconURL {
+            try? fm.removeItem(at: iconURL)
         }
     }
 

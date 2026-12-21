@@ -19,10 +19,9 @@ private enum AppListSheet: Identifiable {
 struct AppsListView: View {
     @EnvironmentObject private var libraryStore: AppLibraryStore
     @EnvironmentObject private var coordinator: ImportCoordinator
+    @ObservedObject private var quickActions = QuickActionManager.shared
 
     @State private var searchText = ""
-    @State private var showAddOptionsDialog = false
-    @State private var selectedAppForActionSheet: ImportedApp?
     @State private var activeSheet: AppListSheet?
 
     private var filteredApps: [ImportedApp] {
@@ -43,7 +42,7 @@ struct AppsListView: View {
                     List {
                         ForEach(filteredApps) { app in
                             Button {
-                                selectedAppForActionSheet = app
+                                presentAppActionSheet(for: app)
                             } label: {
                                 AppRowView(app: app)
                             }
@@ -67,14 +66,12 @@ struct AppsListView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        showAddOptionsDialog = true
+                        presentAddActionSheet()
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .background(addActionSheetHost)
-            .background(appRowActionSheetHost)
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .ipaPicker:
@@ -92,6 +89,12 @@ struct AppsListView: View {
                 case .details(let app):
                     AppDetailsSheet(app: app)
                 }
+            }
+            .onAppear {
+                handlePendingQuickAction(quickActions.pendingAction)
+            }
+            .onChange(of: quickActions.pendingAction) { action in
+                handlePendingQuickAction(action)
             }
         }
         .navigationViewStyle(.stack)
@@ -112,68 +115,72 @@ struct AppsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var addActionSheetHost: some View {
-        Color.clear
-            .confirmationDialog(
-                "Install IPA",
-                isPresented: $showAddOptionsDialog,
-                titleVisibility: .hidden
-            ) {
-                Button("Install IPA File") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        activeSheet = .ipaPicker
-                    }
-                }
-                Button("Install from URL") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        presentInstallFromURLAlert()
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
+    private func handlePendingQuickAction(_ action: QuickActionType?) {
+        guard let action else { return }
+        quickActions.pendingAction = nil
+        coordinator.selectedTab = .apps
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            switch action {
+            case .signIPA:
+                activeSheet = .ipaPicker
+            case .installFromURL:
+                presentInstallFromURLAlert()
             }
+        }
     }
 
-    private var appRowActionSheetHost: some View {
-        Color.clear
-            .confirmationDialog(
-                selectedAppForActionSheet?.displayName ?? "",
-                isPresented: Binding(
-                    get: { selectedAppForActionSheet != nil },
-                    set: { if !$0 { selectedAppForActionSheet = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                if let app = selectedAppForActionSheet {
-                    Button("Install") {
-                        selectedAppForActionSheet = nil
-                        coordinator.installImportedApp(app)
-                    }
-                    Button("Modify Details") {
-                        selectedAppForActionSheet = nil
-                        activeSheet = .modify(app)
-                    }
-                    Button("Show Details") {
-                        selectedAppForActionSheet = nil
-                        activeSheet = .details(app)
-                    }
-                    Button("Delete", role: .destructive) {
-                        selectedAppForActionSheet = nil
-                        libraryStore.delete(app)
-                    }
-                    Button("Cancel", role: .cancel) {
-                        selectedAppForActionSheet = nil
-                    }
+    private func presentAddActionSheet() {
+        NativeActionSheet.present(
+            title: nil,
+            message: nil,
+            actions: [
+                ActionSheetOption(title: "Install IPA File") {
+                    activeSheet = .ipaPicker
+                },
+                ActionSheetOption(title: "Install from URL") {
+                    presentInstallFromURLAlert()
                 }
-            } message: {
-                if let app = selectedAppForActionSheet {
-                    Text(app.bundleID)
-                }
-            }
+            ]
+        )
+    }
+
+    private func presentAppActionSheet(for app: ImportedApp) {
+        var actions: [ActionSheetOption] = []
+
+        if app.isInstalled {
+            actions.append(ActionSheetOption(title: "Open") {
+                coordinator.openInstalledApp(app)
+            })
+            actions.append(ActionSheetOption(title: "Reinstall") {
+                coordinator.installImportedApp(app)
+            })
+        } else {
+            actions.append(ActionSheetOption(title: "Install") {
+                coordinator.installImportedApp(app)
+            })
+        }
+
+        actions.append(ActionSheetOption(title: "Modify Details") {
+            activeSheet = .modify(app)
+        })
+        actions.append(ActionSheetOption(title: "Show Details") {
+            activeSheet = .details(app)
+        })
+        actions.append(ActionSheetOption(title: "Delete", style: .destructive) {
+            libraryStore.delete(app)
+        })
+
+        NativeActionSheet.present(
+            title: app.displayName,
+            message: app.bundleID,
+            actions: actions
+        )
     }
 
     /// Uses UIAlertController so the native text-field alert works identically on iOS 15.0+ and newer.
     private func presentInstallFromURLAlert() {
-        guard let rootVC = topMostViewController() else { return }
+        guard let rootVC = NativeActionSheet.topMostViewController() else { return }
 
         let alert = UIAlertController(
             title: "Install from URL",
@@ -194,15 +201,5 @@ struct AppsListView: View {
         })
 
         rootVC.present(alert, animated: true)
-    }
-
-    private func topMostViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
-        var top = keyWindow?.rootViewController
-        while let presented = top?.presentedViewController {
-            top = presented
-        }
-        return top
     }
 }

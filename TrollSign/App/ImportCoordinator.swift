@@ -163,6 +163,20 @@ final class ImportCoordinator: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Open Installed App
+
+    func openInstalledApp(_ app: ImportedApp) {
+        Task {
+            let opened = await AppLauncher.openApp(app)
+            if !opened {
+                activeAlert = .error(
+                    title: "Cannot Open \(app.displayName)",
+                    message: "This app does not expose a URL scheme that sandboxed apps can launch. Open it directly from your Home Screen."
+                )
+            }
+        }
+    }
+
     // MARK: - Confirmation Dialog Actions
 
     func confirmPendingInstall(with options: SigningOptions) {
@@ -242,6 +256,7 @@ final class ImportCoordinator: NSObject, ObservableObject {
     ) async {
         // Persist imported app to library before signing so it is not lost if user needs to configure a certificate
         var storedIPAURL = sourceIPAURL
+        var targetAppID = updateExistingAppID
         if let metadata = saveToLibraryMetadata {
             if let savedApp = try? libraryStore.saveImportedIPA(
                 from: sourceIPAURL,
@@ -249,6 +264,7 @@ final class ImportCoordinator: NSObject, ObservableObject {
                 overrides: options
             ) {
                 storedIPAURL = savedApp.ipaURL
+                targetAppID = savedApp.id
             }
         } else if let appID = updateExistingAppID {
             libraryStore.updateMetadata(
@@ -305,6 +321,13 @@ final class ImportCoordinator: NSObject, ObservableObject {
                 settings: settings,
                 certificateManager: certificateManager
             )
+
+            if let targetAppID {
+                libraryStore.markInstalled(
+                    appID: targetAppID,
+                    signedIPAFileName: signedIPAURL.lastPathComponent
+                )
+            }
 
             hudMessage = nil
         } catch {

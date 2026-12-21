@@ -68,6 +68,13 @@ targets:
         LSSupportsOpeningDocumentsInPlace: false
         LSApplicationQueriesSchemes:
           - itms-services
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: com.trollsign.shortcut.signIPA
+            UIApplicationShortcutItemTitle: Sign IPA File
+            UIApplicationShortcutItemIconSymbolName: signature
+          - UIApplicationShortcutItemType: com.trollsign.shortcut.installURL
+            UIApplicationShortcutItemTitle: Install from URL
+            UIApplicationShortcutItemIconSymbolName: link
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true

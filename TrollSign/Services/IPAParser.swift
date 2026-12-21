@@ -77,6 +77,7 @@ enum IPAParser {
         let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 
         let iconData = extractBestIconData(from: archive, appPrefix: appPrefix, info: info)
+        let urlSchemes = extractURLSchemes(from: info)
 
         return ParsedIPAMetadata(
             displayName: displayName,
@@ -85,8 +86,31 @@ enum IPAParser {
             buildVersion: buildVersion,
             minimumOSVersion: minOS,
             fileSizeBytes: fileSize,
-            iconData: iconData
+            iconData: iconData,
+            urlSchemes: urlSchemes
         )
+    }
+
+    private static func extractURLSchemes(from info: [String: Any]) -> [String] {
+        guard let urlTypes = info["CFBundleURLTypes"] as? [[String: Any]] else {
+            return []
+        }
+        var schemes: [String] = []
+        var seen = Set<String>()
+        for entry in urlTypes {
+            guard let list = entry["CFBundleURLSchemes"] as? [String] else { continue }
+            for raw in list {
+                let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty,
+                      !cleaned.contains("$"),
+                      !cleaned.hasPrefix("fbapi"),
+                      !cleaned.hasPrefix("fbauth") else { continue }
+                if seen.insert(cleaned.lowercased()).inserted {
+                    schemes.append(cleaned)
+                }
+            }
+        }
+        return schemes
     }
 
     private static func extractBestIconData(from archive: Archive, appPrefix: String, info: [String: Any]) -> Data? {

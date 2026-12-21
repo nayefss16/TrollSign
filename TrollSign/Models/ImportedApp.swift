@@ -8,9 +8,59 @@ struct ImportedApp: Identifiable, Codable, Equatable, Hashable {
     var buildVersion: String?
     var minimumOSVersion: String
     var ipaFileName: String
+    var signedIPAFileName: String?
     var iconFileName: String?
     var fileSizeBytes: Int64
     var importedAt: Date
+    var isInstalled: Bool
+    var urlSchemes: [String]
+
+    init(
+        id: UUID,
+        displayName: String,
+        bundleID: String,
+        version: String,
+        buildVersion: String?,
+        minimumOSVersion: String,
+        ipaFileName: String,
+        signedIPAFileName: String? = nil,
+        iconFileName: String?,
+        fileSizeBytes: Int64,
+        importedAt: Date,
+        isInstalled: Bool = false,
+        urlSchemes: [String] = []
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.bundleID = bundleID
+        self.version = version
+        self.buildVersion = buildVersion
+        self.minimumOSVersion = minimumOSVersion
+        self.ipaFileName = ipaFileName
+        self.signedIPAFileName = signedIPAFileName
+        self.iconFileName = iconFileName
+        self.fileSizeBytes = fileSizeBytes
+        self.importedAt = importedAt
+        self.isInstalled = isInstalled
+        self.urlSchemes = urlSchemes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        bundleID = try c.decode(String.self, forKey: .bundleID)
+        version = try c.decode(String.self, forKey: .version)
+        buildVersion = try c.decodeIfPresent(String.self, forKey: .buildVersion)
+        minimumOSVersion = try c.decode(String.self, forKey: .minimumOSVersion)
+        ipaFileName = try c.decode(String.self, forKey: .ipaFileName)
+        signedIPAFileName = try c.decodeIfPresent(String.self, forKey: .signedIPAFileName)
+        iconFileName = try c.decodeIfPresent(String.self, forKey: .iconFileName)
+        fileSizeBytes = try c.decode(Int64.self, forKey: .fileSizeBytes)
+        importedAt = try c.decode(Date.self, forKey: .importedAt)
+        isInstalled = try c.decodeIfPresent(Bool.self, forKey: .isInstalled) ?? false
+        urlSchemes = try c.decodeIfPresent([String].self, forKey: .urlSchemes) ?? []
+    }
 
     var subtitle: String {
         "\(version) • \(bundleID)"
@@ -22,6 +72,11 @@ struct ImportedApp: Identifiable, Codable, Equatable, Hashable {
 
     var ipaURL: URL {
         AppDirectories.appsDirectory.appendingPathComponent(ipaFileName)
+    }
+
+    var signedIPAURL: URL? {
+        guard let signedIPAFileName else { return nil }
+        return AppDirectories.signedStagingDirectory.appendingPathComponent(signedIPAFileName)
     }
 
     var iconURL: URL? {
@@ -38,6 +93,7 @@ struct ParsedIPAMetadata: Equatable {
     let minimumOSVersion: String
     let fileSizeBytes: Int64
     let iconData: Data?
+    let urlSchemes: [String]
 }
 
 enum AppDirectories {
@@ -52,8 +108,12 @@ enum AppDirectories {
         return base
     }
 
+    static var legacyAppsDirectory: URL {
+        applicationSupportDirectory.appendingPathComponent("Apps", isDirectory: true)
+    }
+
     static var appsDirectory: URL {
-        let dir = applicationSupportDirectory.appendingPathComponent("Apps", isDirectory: true)
+        let dir = documentsDirectory.appendingPathComponent("Apps", isDirectory: true)
         ensureDirectory(dir)
         return dir
     }

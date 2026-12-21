@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var coordinator: ImportCoordinator
+    @ObservedObject private var quickActions = QuickActionManager.shared
 
     var body: some View {
         ZStack {
@@ -41,6 +42,11 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.18), value: coordinator.hudMessage != nil)
         .animation(.easeInOut(duration: 0.18), value: coordinator.pendingInstall != nil)
+        .onChange(of: quickActions.pendingAction) { action in
+            if action != nil {
+                coordinator.selectedTab = .apps
+            }
+        }
         .alert(item: $coordinator.activeAlert) { alert in
             switch alert {
             case .noCertificate:
