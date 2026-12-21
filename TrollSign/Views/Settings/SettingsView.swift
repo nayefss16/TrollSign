@@ -1,31 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum SettingsImportTarget {
+private enum SettingsImportTarget: String, Identifiable {
     case p12
     case mobileProvision
     case tlsPEM
 
-    var allowedTypes: [UTType] {
-        var types: [UTType] = []
-        switch self {
-        case .p12:
-            if let p12 = UTType(filenameExtension: "p12") { types.append(p12) }
-            if let pfx = UTType(filenameExtension: "pfx") { types.append(pfx) }
-            types.append(.pkcs12)
-            types.append(.data)
-        case .mobileProvision:
-            if let mp = UTType(filenameExtension: "mobileprovision") { types.append(mp) }
-            types.append(.data)
-        case .tlsPEM:
-            if let pem = UTType(filenameExtension: "pem") { types.append(pem) }
-            if let crt = UTType(filenameExtension: "crt") { types.append(crt) }
-            if let key = UTType(filenameExtension: "key") { types.append(key) }
-            types.append(.plainText)
-            types.append(.data)
-        }
-        return types
-    }
+    var id: String { rawValue }
 }
 
 private enum SettingsAlert: Identifiable {
@@ -44,8 +25,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: SigningSettings
     @EnvironmentObject private var libraryStore: AppLibraryStore
 
-    @State private var importTarget: SettingsImportTarget = .p12
-    @State private var showFileImporter = false
+    @State private var activeImportPicker: SettingsImportTarget?
     @State private var showRemoveCertificateDialog = false
     @State private var activeAlert: SettingsAlert?
     @State private var tempCacheSizeText: String = "0.0 MB"
@@ -87,8 +67,7 @@ struct SettingsView: View {
                     footer: Text("Certificates are stored locally on your device and used offline by zsign.")
                 ) {
                     Button {
-                        importTarget = .p12
-                        showFileImporter = true
+                        activeImportPicker = .p12
                     } label: {
                         HStack {
                             Text("Import .p12 File")
@@ -104,8 +83,7 @@ struct SettingsView: View {
                     }
 
                     Button {
-                        importTarget = .mobileProvision
-                        showFileImporter = true
+                        activeImportPicker = .mobileProvision
                     } label: {
                         HStack {
                             Text("Import .mobileprovision File")
@@ -188,8 +166,7 @@ struct SettingsView: View {
                     }
 
                     Button {
-                        importTarget = .tlsPEM
-                        showFileImporter = true
+                        activeImportPicker = .tlsPEM
                     } label: {
                         HStack {
                             Text("Import Server .pem Certificate")
@@ -253,12 +230,14 @@ struct SettingsView: View {
                 certificateManager.reloadState()
                 refreshTempCacheSize()
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: importTarget.allowedTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                handleFileImport(result)
+            .sheet(item: $activeImportPicker) { target in
+                DocumentPicker(contentTypes: [.item]) { url in
+                    activeImportPicker = nil
+                    handleFileImport(url: url, target: target)
+                } onCancel: {
+                    activeImportPicker = nil
+                }
+                .ignoresSafeArea()
             }
             .background(removeCertificateDialogHost)
             .alert(item: $activeAlert) { alert in
@@ -341,26 +320,17 @@ struct SettingsView: View {
         tempCacheSizeText = libraryStore.formattedTemporaryCacheSize()
     }
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            do {
-                switch importTarget {
-                case .p12:
-                    try certificateManager.importP12(from: url)
-                case .mobileProvision:
-                    try certificateManager.importMobileProvision(from: url)
-                case .tlsPEM:
-                    try certificateManager.importCustomTLSPEM(from: url)
-                }
-            } catch {
-                activeAlert = .info(
-                    title: "Import Failed",
-                    message: error.localizedDescription
-                )
+    private func handleFileImport(url: URL, target: SettingsImportTarget) {
+        do {
+            switch target {
+            case .p12:
+                try certificateManager.importP12(from: url)
+            case .mobileProvision:
+                try certificateManager.importMobileProvision(from: url)
+            case .tlsPEM:
+                try certificateManager.importCustomTLSPEM(from: url)
             }
-        case .failure(let error):
+        } catch {
             activeAlert = .info(
                 title: "Import Failed",
                 message: error.localizedDescription

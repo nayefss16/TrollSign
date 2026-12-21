@@ -3,11 +3,13 @@ import UIKit
 import UniformTypeIdentifiers
 
 private enum AppListSheet: Identifiable {
+    case ipaPicker
     case modify(ImportedApp)
     case details(ImportedApp)
 
     var id: String {
         switch self {
+        case .ipaPicker: return "ipaPicker"
         case .modify(let app): return "modify-\(app.id.uuidString)"
         case .details(let app): return "details-\(app.id.uuidString)"
         }
@@ -20,19 +22,8 @@ struct AppsListView: View {
 
     @State private var searchText = ""
     @State private var showAddOptionsDialog = false
-    @State private var showIPAFileImporter = false
     @State private var selectedAppForActionSheet: ImportedApp?
     @State private var activeSheet: AppListSheet?
-
-    private static var ipaContentTypes: [UTType] {
-        var types: [UTType] = []
-        if let ipa = UTType(filenameExtension: "ipa") {
-            types.append(ipa)
-        }
-        types.append(.archive)
-        types.append(.data)
-        return types
-    }
 
     private var filteredApps: [ImportedApp] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -84,25 +75,16 @@ struct AppsListView: View {
             }
             .background(addActionSheetHost)
             .background(appRowActionSheetHost)
-            .fileImporter(
-                isPresented: $showIPAFileImporter,
-                allowedContentTypes: Self.ipaContentTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        coordinator.handleIncomingURL(url)
-                    }
-                case .failure(let error):
-                    coordinator.activeAlert = .error(
-                        title: "Import Error",
-                        message: error.localizedDescription
-                    )
-                }
-            }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
+                case .ipaPicker:
+                    DocumentPicker(contentTypes: [.item]) { url in
+                        activeSheet = nil
+                        coordinator.handleIncomingURL(url)
+                    } onCancel: {
+                        activeSheet = nil
+                    }
+                    .ignoresSafeArea()
                 case .modify(let app):
                     ModifyAppDetailsSheet(app: app) { options in
                         coordinator.installImportedApp(app, options: options)
@@ -138,10 +120,14 @@ struct AppsListView: View {
                 titleVisibility: .hidden
             ) {
                 Button("Install IPA File") {
-                    showIPAFileImporter = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        activeSheet = .ipaPicker
+                    }
                 }
                 Button("Install from URL") {
-                    presentInstallFromURLAlert()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        presentInstallFromURLAlert()
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             }

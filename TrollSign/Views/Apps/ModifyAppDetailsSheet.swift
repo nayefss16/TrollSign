@@ -12,16 +12,8 @@ struct ModifyAppDetailsSheet: View {
     @State private var version: String
     @State private var stagedDylibURL: URL?
     @State private var dylibFileName: String?
-    @State private var showDylibImporter = false
+    @State private var showDylibPicker = false
     @State private var dylibErrorMessage: String?
-
-    private static var dylibContentTypes: [UTType] {
-        var types: [UTType] = [.data]
-        if let dylibType = UTType(filenameExtension: "dylib") {
-            types.insert(dylibType, at: 0)
-        }
-        return types
-    }
 
     init(app: ImportedApp, onSignAndInstall: @escaping (SigningOptions) -> Void) {
         self.app = app
@@ -84,7 +76,7 @@ struct ModifyAppDetailsSheet: View {
                     }
 
                     Button(dylibFileName == nil ? "Select .dylib File" : "Change .dylib File") {
-                        showDylibImporter = true
+                        showDylibPicker = true
                     }
                 }
             }
@@ -110,12 +102,14 @@ struct ModifyAppDetailsSheet: View {
                     .font(.system(size: 16, weight: .semibold))
                 }
             }
-            .fileImporter(
-                isPresented: $showDylibImporter,
-                allowedContentTypes: Self.dylibContentTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                handleDylibSelection(result)
+            .sheet(isPresented: $showDylibPicker) {
+                DocumentPicker(contentTypes: [.item]) { url in
+                    showDylibPicker = false
+                    handleDylibSelection(url: url)
+                } onCancel: {
+                    showDylibPicker = false
+                }
+                .ignoresSafeArea()
             }
             .alert("Dylib Error", isPresented: Binding(
                 get: { dylibErrorMessage != nil },
@@ -129,25 +123,19 @@ struct ModifyAppDetailsSheet: View {
         .navigationViewStyle(.stack)
     }
 
-    private func handleDylibSelection(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    private func handleDylibSelection(url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-            AppDirectories.ensureDirectory(AppDirectories.dylibsDirectory)
-            let dest = AppDirectories.dylibsDirectory.appendingPathComponent(url.lastPathComponent)
-            do {
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.copyItem(at: url, to: dest)
-                self.stagedDylibURL = dest
-                self.dylibFileName = url.lastPathComponent
-            } catch {
-                self.dylibErrorMessage = "Failed to import dylib: \(error.localizedDescription)"
-            }
-        case .failure(let error):
-            self.dylibErrorMessage = error.localizedDescription
+        AppDirectories.ensureDirectory(AppDirectories.dylibsDirectory)
+        let dest = AppDirectories.dylibsDirectory.appendingPathComponent(url.lastPathComponent)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.copyItem(at: url, to: dest)
+            self.stagedDylibURL = dest
+            self.dylibFileName = url.lastPathComponent
+        } catch {
+            self.dylibErrorMessage = "Failed to import dylib: \(error.localizedDescription)"
         }
     }
 }
