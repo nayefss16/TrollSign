@@ -252,13 +252,15 @@ struct SettingsView: View {
                     }
                 }
 
-                // Footer Section — TrollStore-style version caption
+                // Footer Section — TrollStore-style version & developer credits
                 Section {
                     EmptyView()
                 } footer: {
-                    VStack(spacing: 2) {
+                    VStack(spacing: 4) {
                         Text("TrollSign v1.0")
-                        Text("Local IPA Signer powered by zsign")
+                            .font(.footnote.weight(.medium))
+                        Text("Developed by nayefss16")
+                        Link("github.com/nayefss16", destination: URL(string: "https://github.com/nayefss16/TrollSign")!)
                     }
                     .font(.footnote)
                     .foregroundColor(.secondary)

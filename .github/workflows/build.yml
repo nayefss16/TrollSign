@@ -28,6 +28,98 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Prepare Signing Engine
+        run: |
+          set -euo pipefail
+          ENGINE_TMP="/tmp/signing_engine_src"
+          rm -rf "$ENGINE_TMP" TrollSign/SigningEngine/src
+          git clone --filter=blob:none --no-checkout https://github.com/zhlynn/zsign.git "$ENGINE_TMP"
+          git -C "$ENGINE_TMP" checkout 9299685bab7ef99827e06e5dfda93af747386590
+
+          mkdir -p TrollSign/SigningEngine/src/common TrollSign/SigningEngine/src/third-party/minizip
+          cp "$ENGINE_TMP"/src/*.cpp "$ENGINE_TMP"/src/*.h TrollSign/SigningEngine/src/
+          rm -f TrollSign/SigningEngine/src/zsign.cpp
+          cp "$ENGINE_TMP"/src/common/*.cpp "$ENGINE_TMP"/src/common/*.h TrollSign/SigningEngine/src/common/
+          for f in crypt.h ioapi.c ioapi.h unzip.c unzip.h zip.c zip.h; do
+            cp "$ENGINE_TMP/src/third-party/minizip/$f" TrollSign/SigningEngine/src/third-party/minizip/
+          done
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def patch_file(path_str: str, replacements: list[tuple[str, str]]):
+              p = Path(path_str)
+              text = p.read_text(encoding="utf-8")
+              for old, new in replacements:
+                  assert old in text, f"Expected snippet not found in {path_str}: {old[:60]!r}"
+                  text = text.replace(old, new, 1)
+              p.write_text(text, encoding="utf-8")
+
+          # 1. signing.cpp: OpenSSL framework header guard + iOS popen guard
+          patch_file("TrollSign/SigningEngine/src/signing.cpp", [
+              (
+                  "#include <algorithm>\n#include <openssl/sha.h>",
+                  "#include <algorithm>\n#ifdef __APPLE__\n#include <TargetConditionals.h>\n#endif\n#if __has_include(<OpenSSL/sha.h>)\n#include <OpenSSL/sha.h>\n#else\n#include <openssl/sha.h>\n#endif"
+              ),
+              (
+                  "#ifndef _WIN32",
+                  "#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_IPHONE)"
+              ),
+          ])
+
+          # 2. openssl.cpp: OpenSSL framework headers + default provider + error capture
+          patch_file("TrollSign/SigningEngine/src/openssl.cpp", [
+              (
+                  "#include <openssl/pem.h>\n#include <openssl/cms.h>\n#include <openssl/err.h>\n#include <openssl/provider.h>\n#include <openssl/pkcs12.h>\n#include <openssl/conf.h>",
+                  "#if __has_include(<OpenSSL/pem.h>)\n#include <OpenSSL/pem.h>\n#include <OpenSSL/cms.h>\n#include <OpenSSL/err.h>\n#include <OpenSSL/provider.h>\n#include <OpenSSL/pkcs12.h>\n#include <OpenSSL/conf.h>\n#else\n#include <openssl/pem.h>\n#include <openssl/cms.h>\n#include <openssl/err.h>\n#include <openssl/provider.h>\n#include <openssl/pkcs12.h>\n#include <openssl/conf.h>\n#endif"
+              ),
+              (
+                  "bool ZSignAsset::CMSError()\n{\n\tERR_print_errors_fp(stdout);\n\treturn false;\n}",
+                  "bool ZSignAsset::CMSError()\n{\n\tunsigned long errCode = 0;\n\twhile ((errCode = ERR_get_error()) != 0) {\n\t\tchar errBuf[256] = { 0 };\n\t\tERR_error_string_n(errCode, errBuf, sizeof(errBuf));\n\t\tZLog::ErrorV(\">>> OpenSSL Error: %s\\n\", errBuf);\n\t}\n\treturn false;\n}"
+              ),
+              (
+                  "\t\t\t\tBIO_reset(bioPKey);\n\t\t\t\tOSSL_PROVIDER_load(NULL, \"legacy\");",
+                  "\t\t\t\tBIO_reset(bioPKey);\n\t\t\t\tOSSL_PROVIDER_load(NULL, \"default\");\n\t\t\t\tOSSL_PROVIDER_load(NULL, \"legacy\");"
+              ),
+          ])
+
+          # 3. common/sha.cpp
+          patch_file("TrollSign/SigningEngine/src/common/sha.cpp", [
+              (
+                  "#include <openssl/sha.h>",
+                  "#if __has_include(<OpenSSL/sha.h>)\n#include <OpenSSL/sha.h>\n#else\n#include <openssl/sha.h>\n#endif"
+              ),
+          ])
+
+          # 4. certcheck.cpp
+          patch_file("TrollSign/SigningEngine/src/certcheck.cpp", [
+              (
+                  "#include <openssl/pem.h>\n#include <openssl/pkcs12.h>\n#include <openssl/cms.h>\n#include <openssl/ocsp.h>\n#include <openssl/err.h>\n#include <openssl/provider.h>\n#include <openssl/x509v3.h>",
+                  "#if __has_include(<OpenSSL/pem.h>)\n#include <OpenSSL/pem.h>\n#include <OpenSSL/pkcs12.h>\n#include <OpenSSL/cms.h>\n#include <OpenSSL/ocsp.h>\n#include <OpenSSL/err.h>\n#include <OpenSSL/provider.h>\n#include <OpenSSL/x509v3.h>\n#else\n#include <openssl/pem.h>\n#include <openssl/pkcs12.h>\n#include <openssl/cms.h>\n#include <openssl/ocsp.h>\n#include <openssl/err.h>\n#include <openssl/provider.h>\n#include <openssl/x509v3.h>\n#endif"
+              ),
+          ])
+
+          # 5. common/log.h & common/log.cpp: thread-safe error capture
+          patch_file("TrollSign/SigningEngine/src/common/log.h", [
+              (
+                  "\tstatic void SetLogLever(int nLogLevel) { g_nLogLevel = nLogLevel; }\n\nprivate:\n\tstatic void _Print(const char* szLog, int nColor = 0);\n\tstatic int g_nLogLevel;\n};",
+                  "\tstatic void SetLogLever(int nLogLevel) { g_nLogLevel = nLogLevel; }\n\tstatic void BeginErrorCapture();\n\tstatic string EndErrorCapture();\n\nprivate:\n\tstatic void _Print(const char* szLog, int nColor = 0);\n\tstatic int g_nLogLevel;\n\tstatic bool g_bCapturingErrors;\n\tstatic string g_strCapturedErrors;\n\tstatic mutex g_captureMutex;\n};"
+              ),
+          ])
+
+          patch_file("TrollSign/SigningEngine/src/common/log.cpp", [
+              (
+                  "int ZLog::g_nLogLevel = ZLog::E_INFO;",
+                  "int ZLog::g_nLogLevel = ZLog::E_INFO;\nbool ZLog::g_bCapturingErrors = false;\nstring ZLog::g_strCapturedErrors;\nmutex ZLog::g_captureMutex;\n\nvoid ZLog::BeginErrorCapture()\n{\n\tlock_guard<mutex> lock(g_captureMutex);\n\tg_strCapturedErrors.clear();\n\tg_bCapturingErrors = true;\n}\n\nstring ZLog::EndErrorCapture()\n{\n\tlock_guard<mutex> lock(g_captureMutex);\n\tg_bCapturingErrors = false;\n\tstring result = g_strCapturedErrors;\n\tg_strCapturedErrors.clear();\n\treturn result;\n}"
+              ),
+              (
+                  "bool ZLog::Error(const char* szLog)\n{\n\t_Print(szLog, 12);\n\treturn false;\n}\n\nbool ZLog::ErrorV(const char* szFormat, ...)\n{\n\tFORMAT_V(szFormat, szLog);\n\t_Print(szLog, 12);\n\treturn false;\n}",
+                  "bool ZLog::Error(const char* szLog)\n{\n\t{\n\t\tlock_guard<mutex> lock(g_captureMutex);\n\t\tif (g_bCapturingErrors && szLog != NULL) {\n\t\t\tg_strCapturedErrors.append(szLog);\n\t\t}\n\t}\n\t_Print(szLog, 12);\n\treturn false;\n}\n\nbool ZLog::ErrorV(const char* szFormat, ...)\n{\n\tFORMAT_V(szFormat, szLog);\n\t{\n\t\tlock_guard<mutex> lock(g_captureMutex);\n\t\tif (g_bCapturingErrors) {\n\t\t\tg_strCapturedErrors.append(szLog);\n\t\t}\n\t}\n\t_Print(szLog, 12);\n\treturn false;\n}"
+              ),
+          ])
+          print("Signing engine prepared cleanly.")
+          PY
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

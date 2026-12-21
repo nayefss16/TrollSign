@@ -32,7 +32,7 @@ enum AppSigner {
             .appendingPathComponent("signed_\(UUID().uuidString).ipa")
 
         return try await withCheckedThrowingContinuation { continuation in
-            ZSignBridge.sign(
+            SigningBridge.sign(
                 withInputPath: inputURL.path,
                 outputPath: outputURL.path,
                 p12Path: p12URL.path,
@@ -51,7 +51,7 @@ enum AppSigner {
                     try? FileManager.default.removeItem(at: outputURL)
                     let detail = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
                     continuation.resume(throwing: AppSignerError.signingFailed(
-                        (detail?.isEmpty == false) ? detail! : "zsign failed to sign the IPA."
+                        (detail?.isEmpty == false) ? detail! : "Failed to sign the IPA."
                     ))
                 }
             }

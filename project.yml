@@ -102,22 +102,21 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        SWIFT_OBJC_BRIDGING_HEADER: TrollSign/ZSign/TrollSign-Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: TrollSign/SigningEngine/TrollSign-Bridging-Header.h
         CLANG_CXX_LANGUAGE_STANDARD: c++17
         CLANG_CXX_LIBRARY: libc++
         CLANG_ENABLE_MODULES: YES
         ENABLE_BITCODE: NO
         GCC_PREPROCESSOR_DEFINITIONS:
           - $(inherited)
-          - ZSIGN_LIBRARY=1
           - MINIZIP_FOPEN_NO_64=1
           - IOAPI_NO_64=1
         HEADER_SEARCH_PATHS:
           - $(inherited)
-          - $(SRCROOT)/TrollSign/ZSign
-          - $(SRCROOT)/TrollSign/ZSign/src
-          - $(SRCROOT)/TrollSign/ZSign/src/common
-          - $(SRCROOT)/TrollSign/ZSign/src/third-party/minizip
+          - $(SRCROOT)/TrollSign/SigningEngine
+          - $(SRCROOT)/TrollSign/SigningEngine/src
+          - $(SRCROOT)/TrollSign/SigningEngine/src/common
+          - $(SRCROOT)/TrollSign/SigningEngine/src/third-party/minizip
           - $(BUILT_PRODUCTS_DIR)/OpenSSL.framework/Headers
         OTHER_LDFLAGS:
           - $(inherited)

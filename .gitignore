@@ -9,6 +9,9 @@ build/
 *.dSYM.zip
 *.dSYM
 
+# Build-time fetched C++ signing engine sources
+TrollSign/SigningEngine/src/
+
 # Swift Package Manager
 .build/
 .swiftpm/

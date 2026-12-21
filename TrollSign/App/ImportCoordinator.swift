@@ -281,7 +281,7 @@ final class ImportCoordinator: NSObject, ObservableObject {
             }
         }
 
-        // Validate certificate configuration before running zsign
+        // Validate certificate configuration before signing
         guard certificateManager.isConfigured else {
             hudMessage = nil
             activeAlert = .noCertificate

@@ -1,9 +1,10 @@
 //
-//  ZSignBridge.mm
+//  SigningBridge.mm
 //  TrollSign
+//  Created by nayefss16
 //
 
-#import "ZSignBridge.h"
+#import "SigningBridge.h"
 
 #include "common.h"
 #include "bundle.h"
@@ -31,16 +32,16 @@
 #include <openssl/rsa.h>
 #endif
 
-static dispatch_queue_t ZSignSerialQueue(void) {
+static dispatch_queue_t SigningSerialQueue(void) {
     static dispatch_queue_t queue = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        queue = dispatch_queue_create("com.trollsign.zsign.serial", DISPATCH_QUEUE_SERIAL);
+        queue = dispatch_queue_create("com.trollsign.signing.serial", DISPATCH_QUEUE_SERIAL);
     });
     return queue;
 }
 
-static NSString *ZSignCleanErrorString(const std::string &raw, NSString *fallback) {
+static NSString *CleanEngineErrorString(const std::string &raw, NSString *fallback) {
     if (raw.empty()) {
         return fallback;
     }
@@ -53,7 +54,7 @@ static NSString *ZSignCleanErrorString(const std::string &raw, NSString *fallbac
     return str.length > 0 ? str : fallback;
 }
 
-static NSString *ZSignLastOpenSSLError(NSString *fallback) {
+static NSString *LastOpenSSLError(NSString *fallback) {
     unsigned long code = ERR_get_error();
     if (code == 0) {
         return fallback;
@@ -65,7 +66,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     return msg.length > 0 ? msg : fallback;
 }
 
-@implementation ZSignBridge
+@implementation SigningBridge
 
 + (void)signWithInputPath:(NSString *)inputPath
                outputPath:(nullable NSString *)outputPath
@@ -78,8 +79,8 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
                 dylibPath:(nullable NSString *)dylibPath
               forceResign:(BOOL)forceResign
           removeProvision:(BOOL)removeProvision
-               completion:(ZSignCompletionHandler)completion {
-    dispatch_async(ZSignSerialQueue(), ^{
+               completion:(SigningCompletionHandler)completion {
+    dispatch_async(SigningSerialQueue(), ^{
         NSString *errorText = nil;
         BOOL ok = [self signSynchronouslyWithInputPath:inputPath
                                             outputPath:outputPath
@@ -138,7 +139,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
         if (!dylibMachO.Init(strDylib.c_str())) {
             std::string captured = ZLog::EndErrorCapture();
             if (errorMessage) {
-                *errorMessage = ZSignCleanErrorString(captured, @"Invalid dylib file (not a valid Mach-O binary).");
+                *errorMessage = CleanEngineErrorString(captured, @"Invalid dylib file (not a valid Mach-O binary).");
             }
             return NO;
         }
@@ -148,7 +149,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     if (strInput.empty() || !ZFile::IsFileExists(strInput.c_str())) {
         std::string captured = ZLog::EndErrorCapture();
         if (errorMessage) {
-            *errorMessage = ZSignCleanErrorString(captured, @"Input IPA or app bundle does not exist.");
+            *errorMessage = CleanEngineErrorString(captured, @"Input IPA or app bundle does not exist.");
         }
         return NO;
     }
@@ -156,7 +157,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     if (strP12.empty() || !ZFile::IsFileExists(strP12.c_str())) {
         std::string captured = ZLog::EndErrorCapture();
         if (errorMessage) {
-            *errorMessage = ZSignCleanErrorString(captured, @"Certificate (.p12) file is missing.");
+            *errorMessage = CleanEngineErrorString(captured, @"Certificate (.p12) file is missing.");
         }
         return NO;
     }
@@ -164,16 +165,16 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     if (strProv.empty() || !ZFile::IsFileExists(strProv.c_str())) {
         std::string captured = ZLog::EndErrorCapture();
         if (errorMessage) {
-            *errorMessage = ZSignCleanErrorString(captured, @"Provisioning profile (.mobileprovision) file is missing.");
+            *errorMessage = CleanEngineErrorString(captured, @"Provisioning profile (.mobileprovision) file is missing.");
         }
         return NO;
     }
 
-    ZSignAsset zsa;
-    if (!zsa.Init("", strP12, strProv, "", strPass, false, true, false)) {
+    ZSignAsset asset;
+    if (!asset.Init("", strP12, strProv, "", strPass, false, true, false)) {
         std::string captured = ZLog::EndErrorCapture();
         if (errorMessage) {
-            *errorMessage = ZSignCleanErrorString(captured, @"Failed to initialize signing certificate. Check your .p12 password and provisioning profile.");
+            *errorMessage = CleanEngineErrorString(captured, @"Failed to initialize signing certificate. Check your .p12 password and provisioning profile.");
         }
         return NO;
     }
@@ -184,7 +185,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
 
     if (bZipFile) {
         NSString *tempWorkDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                                 [NSString stringWithFormat:@"zsign_work_%@", NSUUID.UUID.UUIDString]];
+                                 [NSString stringWithFormat:@"sign_work_%@", NSUUID.UUID.UUIDString]];
         strFolder = [tempWorkDir fileSystemRepresentation];
         bTempFolder = true;
 
@@ -192,7 +193,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
             ZFile::RemoveFolder(strFolder.c_str());
             std::string captured = ZLog::EndErrorCapture();
             if (errorMessage) {
-                *errorMessage = ZSignCleanErrorString(captured, @"Failed to extract IPA archive.");
+                *errorMessage = CleanEngineErrorString(captured, @"Failed to extract IPA archive.");
             }
             return NO;
         }
@@ -203,7 +204,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     bool bForce = forceResign || bTempFolder;
     bool bWeakInject = true;
 
-    bool bSigned = bundle.SignFolder(&zsa,
+    bool bSigned = bundle.SignFolder(&asset,
                                      strFolder,
                                      strBundleId,
                                      strBundleVersion,
@@ -237,7 +238,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
 
     std::string captured = ZLog::EndErrorCapture();
     if (!bResult && errorMessage) {
-        *errorMessage = ZSignCleanErrorString(captured, @"Code signing failed.");
+        *errorMessage = CleanEngineErrorString(captured, @"Code signing failed.");
     }
     return bResult ? YES : NO;
 }
@@ -265,7 +266,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     PKCS12 *p12 = d2i_PKCS12_bio(bio, NULL);
     BIO_free(bio);
     if (!p12) {
-        if (errorMessage) *errorMessage = ZSignLastOpenSSLError(@"File is not a valid PKCS#12 (.p12) archive.");
+        if (errorMessage) *errorMessage = LastOpenSSLError(@"File is not a valid PKCS#12 (.p12) archive.");
         return NO;
     }
 
@@ -283,7 +284,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     if (cert) X509_free(cert);
 
     if (!valid && errorMessage) {
-        *errorMessage = ZSignLastOpenSSLError(@"Invalid .p12 password or corrupted certificate.");
+        *errorMessage = LastOpenSSLError(@"Invalid .p12 password or corrupted certificate.");
     }
     return valid;
 }
@@ -296,7 +297,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
 
     EVP_PKEY *pkey = EVP_RSA_gen(2048);
     if (!pkey) {
-        if (errorMessage) *errorMessage = ZSignLastOpenSSLError(@"Failed to generate RSA-2048 key.");
+        if (errorMessage) *errorMessage = LastOpenSSLError(@"Failed to generate RSA-2048 key.");
         return NO;
     }
 
@@ -334,7 +335,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     if (X509_sign(x509, pkey, EVP_sha256()) == 0) {
         X509_free(x509);
         EVP_PKEY_free(pkey);
-        if (errorMessage) *errorMessage = ZSignLastOpenSSLError(@"Failed to sign local TLS certificate.");
+        if (errorMessage) *errorMessage = LastOpenSSLError(@"Failed to sign local TLS certificate.");
         return NO;
     }
 
@@ -358,7 +359,7 @@ static NSString *ZSignLastOpenSSLError(NSString *fallback) {
     EVP_PKEY_free(pkey);
 
     if (!ok && errorMessage) {
-        *errorMessage = ZSignLastOpenSSLError(@"Failed to write TLS PEM files.");
+        *errorMessage = LastOpenSSLError(@"Failed to write TLS PEM files.");
     }
     return ok;
 }

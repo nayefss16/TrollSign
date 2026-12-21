@@ -209,7 +209,7 @@ final class AppInstaller: ObservableObject {
         }
 
         var errorMessage: NSString?
-        let ok = ZSignBridge.generateSelfSignedCertificate(
+        let ok = SigningBridge.generateSelfSignedCertificate(
             toCertPath: generatedCertURL.path,
             keyPath: generatedKeyURL.path,
             commonName: host,

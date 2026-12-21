@@ -368,7 +368,7 @@ final class CertificateManager: ObservableObject {
         var seen = Set<String>()
         var verifiedPassword: String?
         for candidate in candidates where seen.insert(candidate).inserted {
-            if ZSignBridge.validateP12(atPath: p12URL.path, password: candidate, errorMessage: nil) {
+            if SigningBridge.validateP12(atPath: p12URL.path, password: candidate, errorMessage: nil) {
                 verifiedPassword = candidate
                 break
             }
