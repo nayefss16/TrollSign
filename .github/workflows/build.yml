@@ -1,0 +1,63 @@
+name: Build TrollSign IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Resolve Swift Package Dependencies
+        run: xcodebuild -resolvePackageDependencies -project TrollSign.xcodeproj -scheme TrollSign
+
+      - name: Build Unsigned iOS App
+        run: |
+          xcodebuild \
+            -project TrollSign.xcodeproj \
+            -scheme TrollSign \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build"
+
+      - name: Package TrollSign.ipa
+        run: |
+          set -euo pipefail
+          rm -rf Payload TrollSign.ipa
+          mkdir -p Payload
+          if [ -d "build/TrollSign.app" ]; then
+            cp -R "build/TrollSign.app" "Payload/TrollSign.app"
+          else
+            APP_PATH=$(find build -maxdepth 3 -name "TrollSign.app" -type d | head -n 1)
+            if [ -z "$APP_PATH" ]; then
+              echo "Error: TrollSign.app not found in build directory"
+              exit 1
+            fi
+            cp -R "$APP_PATH" "Payload/TrollSign.app"
+          fi
+          zip -qry TrollSign.ipa Payload
+          ls -lh TrollSign.ipa
+
+      - name: Upload TrollSign.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollSign-IPA
+          path: TrollSign.ipa
+          retention-days: 30
